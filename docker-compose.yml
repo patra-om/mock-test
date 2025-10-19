@@ -1,0 +1,115 @@
+
+services:
+  # Ollama service for local LLM
+  ollama:
+    image: ollama/ollama:latest
+    container_name: pymock_ollama
+    ports:
+      - "11434:11434"
+    volumes:
+      - ollama_data:/root/.ollama
+    environment:
+      - OLLAMA_ORIGINS=*
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:11434/api/version"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+
+  # MongoDB for data persistence
+  mongodb:
+    image: mongo:7.0
+    container_name: pymock_mongodb
+    ports:
+      - "27017:27017"
+    volumes:
+      - mongodb_data:/data/db
+    environment:
+      - MONGO_INITDB_ROOT_USERNAME=pymock
+      - MONGO_INITDB_ROOT_PASSWORD=pymock123
+      - MONGO_INITDB_DATABASE=pymock
+    restart: unless-stopped
+
+  # Redis for caching and session management
+  redis:
+    image: redis:7-alpine
+    container_name: pymock_redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    restart: unless-stopped
+
+  # Main Flask application
+  pymock-api:
+    build:
+      context: ./app
+      dockerfile: Dockerfile
+    container_name: pymock_api
+    ports:
+      - "5000:5000"
+    volumes:
+      - ./app:/app
+      - ./logs:/app/logs
+    environment:
+      - FLASK_ENV=development
+      - FLASK_DEBUG=1
+      - MONGODB_URI=mongodb://pymock:pymock123@mongodb:27017/pymock?authSource=admin
+      - REDIS_URL=redis://redis:6379
+      - OLLAMA_BASE_URL=http://ollama:11434
+      - MODEL_NAME=gemma2:2b
+    depends_on:
+      - mongodb
+      - redis
+      - ollama
+      - mcp-server
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:5000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+
+  mcp-server:
+    build:
+      context: ./mcp_server
+      dockerfile: Dockerfile
+    container_name: pymock_mcp_server
+    ports:
+      - "8080:8080"
+    depends_on:
+      - mongodb
+      - redis
+    environment:
+      - MONGODB_URI=mongodb://pymock:pymock123@mongodb:27017/pymock?authSource=admin
+      - REDIS_URL=redis://redis:6379
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+
+  # Model initialization service
+  model-init:
+    image: curlimages/curl:latest
+    container_name: pymock_model_init
+    depends_on:
+      - ollama
+    restart: "no"
+    command: >
+      sh -c "
+        sleep 30 &&
+        curl -X POST http://ollama:11434/api/pull -d '{\"name\": \"gemma2:2b\"}' &&
+        echo 'Model pulled successfully'
+      "
+
+volumes:
+  ollama_data:
+  mongodb_data:
+  redis_data:
+
+networks:
+  default:
+    name: pymock_network
